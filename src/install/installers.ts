@@ -1,7 +1,20 @@
 import { constants, createReadStream, createWriteStream } from "node:fs";
-import { access, chmod, copyFile, mkdir, open, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
@@ -53,8 +66,9 @@ export async function installServerBackend(
 ): Promise<InstallerResult> {
   await ensureManagedLspRoot();
 
+  let result: InstallerResult | undefined;
   try {
-    const result =
+    result =
       (await trySystemInstall(server, requestedVersion, options)) ??
       (await installByType(server, requestedVersion, options));
     await writeInstallLog(
@@ -63,6 +77,7 @@ export async function installServerBackend(
     );
     return result;
   } catch (error) {
+    if (result) await removeManagedRelease(server.id, result.metadata);
     await writeInstallLog(server.id, formatInstallLog([`Failed to install ${server.id}.`, messageFromError(error)]));
     throw error;
   }
@@ -114,11 +129,36 @@ export async function writeInstallLog(serverId: string, content: string): Promis
 }
 
 export function getInstallLogPath(serverId: string): string {
-  return join(getLogsDir(), `${serverId}-install.log`);
+  return join(getLogsDir(), `${fileName(serverId)}-install.log`);
 }
 
 export function getServerPackageDir(serverId: string): string {
-  return join(getPackagesDir(), serverId);
+  return join(getPackagesDir(), fileName(serverId));
+}
+
+const pathOrDriveSeparator = /[/\\:]/u;
+const windowsIgnoredSuffix = /[. ]$/u;
+
+function fileName(value: string): string {
+  if (!value || pathOrDriveSeparator.test(value) || windowsIgnoredSuffix.test(value)) {
+    throw new ConfigError(`Invalid managed path component: ${value}`);
+  }
+  return value;
+}
+
+export function getManagedBinPath(bin: string): string {
+  return join(getBinDir(), fileName(bin));
+}
+
+export async function removeManagedRelease(serverId: string, metadata: InstalledServerMetadata): Promise<void> {
+  const dir = metadata.packageDir;
+  if (metadata.installer !== "github" || !dir) return;
+  const root = getServerPackageDir(serverId);
+  const name = basename(dir);
+  // Require the exact generated path: even a trailing slash could make an OS
+  // follow a symlink that would otherwise be unlinked without traversing it.
+  if (!/^release-[a-zA-Z0-9]{6}$/u.test(name) || dir !== join(root, name)) return;
+  if ((await lstat(root)).isDirectory()) await rm(dir, { recursive: true, force: true });
 }
 
 export async function resolveSystemCommand(
@@ -201,7 +241,7 @@ async function installNpmServer(
   await runChecked(runner, command);
 
   const packageBin = join(packageDir, "node_modules", ".bin", install.bin);
-  const resolvedBin = join(getBinDir(), install.bin);
+  const resolvedBin = getManagedBinPath(install.bin);
   await linkExecutable(packageBin, resolvedBin, server.id);
 
   return {
@@ -232,7 +272,7 @@ async function installGoServer(
     metadata: createInstalledServerMetadata({
       installer: "go",
       requestedVersion: requestedVersion ?? install.version,
-      resolvedCommand: [join(getBinDir(), install.bin)],
+      resolvedCommand: [getManagedBinPath(install.bin)],
       binDir: getBinDir(),
       installedAt: options.now,
     }),
@@ -249,35 +289,60 @@ async function installGithubServer(
   const runner = options.runner ?? defaultCommandRunner;
   const downloadFile = options.downloadFile ?? defaultDownloadFile;
   const assetName = resolveGithubAssetName(install, requestedVersion);
-  const url = buildGithubAssetUrl(install, assetName, requestedVersion ?? install.version);
-  const packageDir = getServerPackageDir(server.id);
-  const archivePath = join(tmpdir(), `pi-lsp-${server.id}-${process.pid}-${Date.now()}-${basename(assetName)}`);
-  await mkdir(packageDir, { recursive: true });
-  await downloadFile(url, archivePath);
+  const version = requestedVersion ?? install.version;
+  const binPath = install.binPath?.replaceAll("{version}", () => fileName(version ?? "latest"));
+  const url = buildGithubAssetUrl(install, assetName, version);
+  const root = getServerPackageDir(server.id);
+  await mkdir(root, { recursive: true });
+  if (!(await lstat(root)).isDirectory()) throw new ConfigError(`Expected a managed package directory at ${root}`);
 
-  const extractedPath = await extractGithubAsset(runner, archivePath, packageDir, install.stripComponents ?? 0);
-  const needsManagedBin = commandUsesInstallBin(server.command);
-  const resolvedBin = join(getBinDir(), install.bin);
-  const resolvedCommand = needsManagedBin
-    ? [resolvedBin, ...commandArgsFromServerTemplate(server.command)]
-    : server.command;
+  const downloadDir = await mkdtemp(join(tmpdir(), "pi-lsp-"));
+  let releaseDir: string | undefined;
+  try {
+    const archivePath = join(downloadDir, fileName(basename(assetName)));
+    await downloadFile(url, archivePath);
+    // Bundled executables need their sibling resources (and DLLs on Windows).
+    // A fresh directory lets the lockfile switch the entire bundle in one rename.
+    if (binPath) releaseDir = await mkdtemp(join(root, "release-"));
+    const packageDir = releaseDir ?? root;
+    const extractedPath = await extractGithubAsset(runner, archivePath, packageDir, install.stripComponents ?? 0);
+    let resolvedCommand = server.command;
+    let binDir: string | undefined;
+    if (binPath) {
+      const binary = resolve(packageDir, binPath);
+      await assertExecutable(binary, binary, server.id);
+      if (!(await realpath(binary)).startsWith(`${await realpath(packageDir)}${sep}`)) {
+        throw new ConfigError(`Archive executable outside its package directory: ${binary}`);
+      }
+      binDir = dirname(binary);
+      if (commandUsesInstallBin(server.command)) {
+        resolvedCommand = [binary, ...commandArgsFromServerTemplate(server.command)];
+      }
+    } else if (commandUsesInstallBin(server.command)) {
+      const binary = getManagedBinPath(install.bin);
+      const packageBin = await prepareGithubExecutable(packageDir, install.bin, extractedPath, server.id);
+      await linkExecutable(packageBin, binary, server.id);
+      binDir = getBinDir();
+      resolvedCommand = [binary, ...commandArgsFromServerTemplate(server.command)];
+    }
 
-  if (needsManagedBin) {
-    const packageBin = await prepareGithubExecutable(packageDir, install.bin, extractedPath, server.id);
-    await linkExecutable(packageBin, resolvedBin, server.id);
+    return {
+      metadata: createInstalledServerMetadata({
+        installer: "github",
+        requestedVersion: version,
+        resolvedCommand,
+        packageDir,
+        binDir,
+        installedAt: options.now,
+      }),
+      logPath: getInstallLogPath(server.id),
+    };
+  } catch (error) {
+    if (releaseDir) await rm(releaseDir, { recursive: true, force: true });
+    throw error;
+  } finally {
+    await rm(downloadDir, { recursive: true, force: true });
   }
-
-  return {
-    metadata: createInstalledServerMetadata({
-      installer: "github",
-      requestedVersion: requestedVersion ?? install.version,
-      resolvedCommand,
-      packageDir,
-      binDir: needsManagedBin ? getBinDir() : undefined,
-      installedAt: options.now,
-    }),
-    logPath: getInstallLogPath(server.id),
-  };
 }
 
 async function installSystemServer(
@@ -376,7 +441,10 @@ async function resolveExecutable(command: string, env: Record<string, string>, s
     pathEntries = rawPath.split(process.platform === "win32" ? ";" : ":").filter(Boolean);
   }
 
-  const extensions = process.platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";") : [""];
+  const extensions =
+    process.platform === "win32" && !command.toLowerCase().endsWith(".exe")
+      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";")
+      : [""];
 
   for (const directory of pathEntries) {
     for (const extension of extensions) {
@@ -418,7 +486,7 @@ async function isGzipStream(path: string): Promise<boolean> {
 async function isExecutable(path: string): Promise<boolean> {
   try {
     await access(path, constants.X_OK);
-    return true;
+    return (await stat(path)).isFile();
   } catch {
     return false;
   }
@@ -434,7 +502,8 @@ export function resolveGithubAssetName(install: GithubInstallSpec, requestedVers
     throw new ConfigError(`GitHub installer for ${install.repo} requires a version because asset uses {version}.`);
   }
 
-  return install.asset.replaceAll("{version}", version ?? "latest").replaceAll("{platform}", getGithubPlatformToken());
+  const platformToken = install.platformTokens?.[process.platform] ?? getGithubPlatformToken();
+  return install.asset.replaceAll("{version}", version ?? "latest").replaceAll("{platform}", platformToken);
 }
 
 export function buildGithubAssetUrl(
@@ -465,7 +534,13 @@ async function extractGithubAsset(
   }
 
   if (archivePath.endsWith(".zip")) {
-    await runChecked(runner, { command: "unzip", args: ["-q", archivePath, "-d", packageDir] });
+    if (stripComponents > 0) throw new ConfigError("stripComponents is not supported for ZIP archives.");
+    await runChecked(
+      runner,
+      process.platform === "win32"
+        ? { command: "tar", args: ["-xf", archivePath, "-C", packageDir] }
+        : { command: "unzip", args: ["-q", archivePath, "-d", packageDir] },
+    );
     return undefined;
   }
 

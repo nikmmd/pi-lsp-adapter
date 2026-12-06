@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   getBinDir,
@@ -91,20 +92,14 @@ export async function writeLockfile(lockfile: LspLockfile, options: LockfileOpti
   await ensureManagedLspRoot();
   await mkdir(dirname(lockfilePath), { recursive: true });
 
-  const tempPath = `${lockfilePath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tempPath, `${JSON.stringify(normalizeLockfile(lockfile), null, 2)}\n`, "utf8");
-  await rename(tempPath, lockfilePath);
-}
-
-export async function writeServerLockfileEntry(
-  serverId: string,
-  metadata: InstalledServerMetadata,
-  options: LockfileOptions = {},
-): Promise<LspLockfile> {
-  const lockfile = await readLockfile(options);
-  lockfile.servers[serverId] = metadata;
-  await writeLockfile(lockfile, options);
-  return lockfile;
+  const tempPath = `${lockfilePath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tempPath, `${JSON.stringify(normalizeLockfile(lockfile), null, 2)}\n`, "utf8");
+    await rename(tempPath, lockfilePath);
+  } catch (error) {
+    await rm(tempPath, { force: true });
+    throw error;
+  }
 }
 
 export async function removeServerLockfileEntry(serverId: string, options: LockfileOptions = {}): Promise<LspLockfile> {

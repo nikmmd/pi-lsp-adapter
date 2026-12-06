@@ -41,7 +41,7 @@ export async function resolveServerConfig(input: ResolveServerConfigInput): Prom
     initializationOptions,
   });
 
-  const command = await resolveCommand(input.server.command, {
+  const command = await resolveCommand(input.server, {
     env: languageDefaults.env,
     rootDir,
     install: input.install,
@@ -158,7 +158,7 @@ function resolveJsonValue(value: JsonValue, context: ResolutionContext): JsonVal
   return value;
 }
 
-async function resolveCommand(command: string[], context: CommandResolutionContext): Promise<string[]> {
+async function resolveCommand(server: ServerDefinition, context: CommandResolutionContext): Promise<string[]> {
   const placeholders: Record<string, string | undefined> = {
     installBin: getInstallBinDir(context.install),
     installDir: getInstallDir(context.install),
@@ -167,7 +167,19 @@ async function resolveCommand(command: string[], context: CommandResolutionConte
   };
 
   const resolved: string[] = [];
-  for (const [index, part] of command.entries()) {
+  for (const [index, part] of server.command.entries()) {
+    // A bundle runs in place; its actual filename need not match its catalog alias.
+    if (
+      index === 0 &&
+      server.install.type === "github" &&
+      server.install.binPath &&
+      part === `{installBin}/${server.install.bin}` &&
+      context.install?.installer === "github" &&
+      context.install.resolvedCommand[0]
+    ) {
+      resolved.push(context.install.resolvedCommand[0]);
+      continue;
+    }
     const field = `command[${index}]`;
     const withTemplates = replaceCommandPlaceholders(part, placeholders);
     if (containsUnresolvedPlaceholder(withTemplates)) {

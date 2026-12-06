@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -421,6 +422,43 @@ describe("installer backends", () => {
 });
 
 describe("LspInstallManager", () => {
+  describe.runIf(process.platform === "linux" || process.platform === "darwin")("managed clangd ZIP", () => {
+    it("runs the upgraded release with its matching resources, including after reinstall", async () => {
+      const manager = clangdZipManager();
+      for (const version of ["22.1.6", "23.1.0", "23.1.0"]) {
+        await manager.installServer("clangd", version);
+        const { clangd } = (await readLockfile()).servers;
+        expect(clangd?.requestedVersion).toBe(version);
+        const command = clangd!.resolvedCommand[0]!;
+        expect(command).toBe(join(clangd!.packageDir!, `clangd_${version}`, "bin", "clangd"));
+        expect(execFileSync(command, { encoding: "utf8" })).toBe(`${version}:resources-${version}`);
+      }
+    });
+
+    it("keeps the recorded release runnable when an upgrade ZIP lacks its binary", async () => {
+      const manager = clangdZipManager("23.1.0");
+      await manager.installServer("clangd", "22.1.6");
+      const before = await readLockfile();
+      await expect(manager.installServer("clangd", "23.1.0")).rejects.toThrow();
+      expect(await readLockfile()).toEqual(before);
+      expect(execFileSync(before.servers.clangd!.resolvedCommand[0]!, { encoding: "utf8" })).toBe(
+        "22.1.6:resources-22.1.6",
+      );
+    });
+
+    it("does not delete an unrelated package directory recorded in the old lockfile", async () => {
+      const manager = clangdZipManager();
+      const { metadata } = await manager.installServer("clangd", "22.1.6");
+      const unrelated = join(getPackagesDir(), "clangd-other", "release-Abc123");
+      await mkdir(unrelated, { recursive: true });
+      await writeFile(join(unrelated, "keep"), "user data");
+      await writeLockfile({ servers: { clangd: { ...metadata, packageDir: unrelated } } });
+
+      await manager.installServer("clangd", "23.1.0");
+      await expect(readFile(join(unrelated, "keep"), "utf8")).resolves.toBe("user data");
+    });
+  });
+
   it("uses an existing lockfile entry without reinstalling", async () => {
     const metadata = metadataFor("pyright", "npm");
     await writeLockfile({ servers: { pyright: metadata } });
@@ -552,6 +590,33 @@ describe("LspInstallManager", () => {
     expect(Object.keys(lockfile.servers).sort()).toEqual(["pyright", "vtsls"]);
   });
 });
+
+function clangdZipManager(missingBinaryVersion?: string): LspInstallManager {
+  return new LspInstallManager({
+    catalog: BUILTIN_CATALOG,
+    installerOptions: {
+      downloadFile: async (url, destinationPath) => {
+        const version = new URL(url).pathname.split("/").at(-2)!;
+        const platform = process.platform === "darwin" ? "mac" : "linux";
+        expect(version).toMatch(/^\d+\.\d+\.\d+$/u);
+        expect(url).toBe(
+          `https://github.com/clangd/clangd/releases/download/${version}/clangd-${platform}-${version}.zip`,
+        );
+        const cwd = await mkdtemp(join(tempHome, "zip-"));
+        const wrapper = `clangd_${version}`;
+        const root = join(cwd, wrapper);
+        await mkdir(join(root, "lib", "clang"), { recursive: true });
+        await writeFile(join(root, "lib", "clang", "resource"), `resources-${version}`);
+        if (version !== missingBinaryVersion) {
+          await mkdir(join(root, "bin"));
+          const script = `#!/bin/sh\nprintf '${version}:'\ncat "\${0%/*}/../lib/clang/resource"\n`;
+          await writeFile(join(root, "bin", "clangd"), script, { mode: 0o755 });
+        }
+        execFileSync("zip", ["-qr", destinationPath, wrapper], { cwd });
+      },
+    },
+  });
+}
 
 async function createNpmBin(args: string[], binName: string): Promise<void> {
   const prefix = args[args.indexOf("--prefix") + 1];

@@ -1,5 +1,7 @@
 import type { BuiltinCatalog, FiletypeRules } from "./schema.js";
 
+const clangdBin = process.platform === "win32" ? "clangd.exe" : "clangd";
+
 export const BUILTIN_FILETYPE_RULES: Required<FiletypeRules> = {
   exactFilenames: {},
   extensions: {
@@ -15,6 +17,14 @@ export const BUILTIN_FILETYPE_RULES: Required<FiletypeRules> = {
     ".json": "json",
     ".jsonc": "jsonc",
     ".java": "java",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
   },
 };
 
@@ -162,6 +172,30 @@ export const BUILTIN_CATALOG: BuiltinCatalog = {
         "-data",
         "{workspaceDir}",
       ],
+      env: {},
+      settings: {},
+      initializationOptions: {},
+      lazy: true,
+    },
+    clangd: {
+      id: "clangd",
+      displayName: "clangd",
+      filetypes: ["c", "cpp"],
+      rootMarkers: ["CMakeLists.txt", "compile_commands.json", "compile_flags.txt", "Makefile", "meson.build", ".git"],
+      install: {
+        type: "github",
+        repo: "clangd/clangd",
+        version: "22.1.6",
+        asset: "clangd-{platform}-{version}.zip",
+        platformTokens: {
+          linux: "linux",
+          darwin: "mac",
+          win32: "windows",
+        },
+        binPath: `clangd_{version}/bin/${clangdBin}`,
+        bin: clangdBin,
+      },
+      command: [`{installBin}/${clangdBin}`],
       env: {},
       settings: {},
       initializationOptions: {},
