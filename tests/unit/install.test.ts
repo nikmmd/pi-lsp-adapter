@@ -268,7 +268,8 @@ describe("installer backends", () => {
     const install = BUILTIN_CATALOG.servers["rust-analyzer"].install;
     if (install.type !== "github") throw new Error("rust-analyzer test fixture must use github install");
 
-    expect(resolveGithubAssetName(install, undefined)).toBe(`rust-analyzer-${getGithubPlatformToken()}.gz`);
+    const extension = process.platform === "win32" ? "zip" : "gz";
+    expect(resolveGithubAssetName(install, undefined)).toBe(`rust-analyzer-${getGithubPlatformToken()}.${extension}`);
   });
 
   it("resolves direct Eclipse JDT LS download URLs for the pinned stable build", () => {
@@ -283,10 +284,15 @@ describe("installer backends", () => {
     );
   });
 
+  const gzipServer: ServerDefinition = {
+    ...BUILTIN_CATALOG.servers["rust-analyzer"],
+    install: { type: "github", repo: "example/server", asset: "server.gz", bin: "rust-analyzer" },
+  };
+
   it("inflates bare .gz GitHub assets before linking the binary", async () => {
     const payload = "#!/bin/sh\nexit 0\n";
 
-    const result = await installServerBackend(BUILTIN_CATALOG.servers["rust-analyzer"], undefined, {
+    const result = await installServerBackend(gzipServer, undefined, {
       now: new Date("2026-05-28T00:00:00.000Z"),
       env: { PATH: "" },
       downloadFile: async (_url, destinationPath) => {
@@ -312,7 +318,7 @@ describe("installer backends", () => {
 
   it("reports a corrupt .gz GitHub asset instead of copying it as a binary", async () => {
     await expect(
-      installServerBackend(BUILTIN_CATALOG.servers["rust-analyzer"], undefined, {
+      installServerBackend(gzipServer, undefined, {
         env: { PATH: "" },
         downloadFile: async (_url, destinationPath) => {
           // Valid gzip magic bytes followed by a truncated stream.
@@ -323,7 +329,7 @@ describe("installer backends", () => {
   });
 
   it("normalizes raw GitHub executable assets to the configured binary name", async () => {
-    const result = await installServerBackend(BUILTIN_CATALOG.servers["rust-analyzer"], undefined, {
+    const result = await installServerBackend(gzipServer, undefined, {
       now: new Date("2026-05-28T00:00:00.000Z"),
       env: { PATH: "" },
       downloadFile: async (_url, destinationPath) => {

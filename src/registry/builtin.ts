@@ -1,6 +1,22 @@
 import type { BuiltinCatalog, FiletypeRules } from "./schema.js";
 
-const clangdBin = process.platform === "win32" ? "clangd.exe" : "clangd";
+// Upstream release layouts, independent of the adapter's {platform} placeholder.
+function releaseLayout(platform: NodeJS.Platform) {
+  if (platform === "win32") {
+    return {
+      clangdBin: "clangd.exe",
+      rustArchive: { asset: "rust-analyzer-{platform}.zip", binPath: "rust-analyzer.exe" },
+      jdtConfig: "config_win",
+    };
+  }
+  return {
+    clangdBin: "clangd",
+    rustArchive: { asset: "rust-analyzer-{platform}.gz" },
+    jdtConfig: platform === "darwin" ? "config_mac" : "config_linux",
+  };
+}
+
+const { clangdBin, rustArchive, jdtConfig } = releaseLayout(process.platform);
 
 export const BUILTIN_FILETYPE_RULES: Required<FiletypeRules> = {
   exactFilenames: {},
@@ -102,7 +118,7 @@ export const BUILTIN_CATALOG: BuiltinCatalog = {
         type: "github",
         repo: "rust-lang/rust-analyzer",
         version: "2026-05-25",
-        asset: "rust-analyzer-{platform}.gz",
+        ...rustArchive,
         bin: "rust-analyzer",
       },
       command: ["{installBin}/rust-analyzer"],
@@ -168,7 +184,7 @@ export const BUILTIN_CATALOG: BuiltinCatalog = {
         "-jar",
         "{installDir}/plugins/org.eclipse.equinox.launcher_*.jar",
         "-configuration",
-        "{installDir}/config_{platform}",
+        `{installDir}/${jdtConfig}`,
         "-data",
         "{workspaceDir}",
       ],
