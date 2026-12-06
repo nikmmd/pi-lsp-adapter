@@ -136,8 +136,13 @@ export function getServerPackageDir(serverId: string): string {
   return join(getPackagesDir(), fileName(serverId));
 }
 
+const pathOrDriveSeparator = /[/\\:]/u;
+const windowsIgnoredSuffix = /[. ]$/u;
+
 function fileName(value: string): string {
-  if (!value || /[/\\:]|[. ]$/u.test(value)) throw new ConfigError(`Invalid managed path component: ${value}`);
+  if (!value || pathOrDriveSeparator.test(value) || windowsIgnoredSuffix.test(value)) {
+    throw new ConfigError(`Invalid managed path component: ${value}`);
+  }
   return value;
 }
 
