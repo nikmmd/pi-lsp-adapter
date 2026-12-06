@@ -20,17 +20,15 @@ interface FakeCommandContext {
 }
 
 let tempHome: string;
-let originalHome: string | undefined;
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "pi-lsp-commands-home-"));
-  process.env.HOME = tempHome;
+  vi.stubEnv("HOME", tempHome);
+  vi.stubEnv("USERPROFILE", tempHome);
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  vi.unstubAllEnvs();
   await rm(tempHome, { recursive: true, force: true });
 });
 

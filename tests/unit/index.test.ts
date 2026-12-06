@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import extension from "../../src/index.js";
 
 type Handler = (event: unknown, ctx: FakeContext) => Promise<unknown> | unknown;
@@ -28,20 +28,18 @@ interface FakeContext {
   };
 }
 
-let originalHome: string | undefined;
 let tempHome: string;
 let tempProject: string;
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "pi-lsp-index-home-"));
   tempProject = await mkdtemp(join(tmpdir(), "pi-lsp-index-project-"));
-  process.env.HOME = tempHome;
+  vi.stubEnv("HOME", tempHome);
+  vi.stubEnv("USERPROFILE", tempHome);
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  vi.unstubAllEnvs();
   await rm(tempHome, { recursive: true, force: true });
   await rm(tempProject, { recursive: true, force: true });
 });

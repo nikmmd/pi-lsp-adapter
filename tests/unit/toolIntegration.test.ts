@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { URI } from "vscode-uri";
 import { registerLspTools } from "../../src/tools/registerLspTools.js";
 import type { LspExtensionState } from "../../src/state.js";
 
@@ -18,17 +19,15 @@ type Tool = {
 };
 
 let tempHome: string;
-let originalHome: string | undefined;
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "pi-lsp-tools-home-"));
-  process.env.HOME = tempHome;
+  vi.stubEnv("HOME", tempHome);
+  vi.stubEnv("USERPROFILE", tempHome);
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) delete process.env.HOME;
-  else process.env.HOME = originalHome;
+  vi.unstubAllEnvs();
   await rm(tempHome, { recursive: true, force: true });
 });
 
@@ -54,24 +53,24 @@ function fakeState(runtime: Partial<LspExtensionState["runtimeManager"]> = {}): 
         serverId: "vtsls",
         rootDir: tempHome,
         filePath: join(tempHome, "index.ts"),
-        uri: `file://${join(tempHome, "index.ts")}`,
+        uri: URI.file(join(tempHome, "index.ts")).toString(),
         diagnostics: [],
       }),
       hover: async () => ({
         serverId: "vtsls",
         rootDir: tempHome,
         filePath: join(tempHome, "index.ts"),
-        uri: `file://${join(tempHome, "index.ts")}`,
+        uri: URI.file(join(tempHome, "index.ts")).toString(),
         result: { contents: { kind: "markdown", value: "hover result" } },
       }),
       definition: async () => ({
         serverId: "vtsls",
         rootDir: tempHome,
         filePath: join(tempHome, "index.ts"),
-        uri: `file://${join(tempHome, "index.ts")}`,
+        uri: URI.file(join(tempHome, "index.ts")).toString(),
         result: [
           {
-            uri: `file://${join(tempHome, "def.ts")}`,
+            uri: URI.file(join(tempHome, "def.ts")).toString(),
             range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
           },
         ],
@@ -80,10 +79,10 @@ function fakeState(runtime: Partial<LspExtensionState["runtimeManager"]> = {}): 
         serverId: "vtsls",
         rootDir: tempHome,
         filePath: join(tempHome, "index.ts"),
-        uri: `file://${join(tempHome, "index.ts")}`,
+        uri: URI.file(join(tempHome, "index.ts")).toString(),
         result: [
           {
-            uri: `file://${join(tempHome, "ref.ts")}`,
+            uri: URI.file(join(tempHome, "ref.ts")).toString(),
             range: { start: { line: 1, character: 2 }, end: { line: 1, character: 3 } },
           },
         ],
@@ -92,7 +91,7 @@ function fakeState(runtime: Partial<LspExtensionState["runtimeManager"]> = {}): 
         serverId: "vtsls",
         rootDir: tempHome,
         filePath: join(tempHome, "index.ts"),
-        uri: `file://${join(tempHome, "index.ts")}`,
+        uri: URI.file(join(tempHome, "index.ts")).toString(),
         result: [
           {
             name: "MyClass",
@@ -120,7 +119,7 @@ function fakeState(runtime: Partial<LspExtensionState["runtimeManager"]> = {}): 
               name: "MyClass",
               kind: 5,
               location: {
-                uri: `file://${join(tempHome, "index.ts")}`,
+                uri: URI.file(join(tempHome, "index.ts")).toString(),
                 range: { start: { line: 0, character: 0 }, end: { line: 10, character: 0 } },
               },
             },
