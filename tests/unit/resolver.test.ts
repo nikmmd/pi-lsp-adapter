@@ -212,7 +212,9 @@ describe("resolveServerConfig", () => {
     expect(resolved.command).toContain(expectedWorkspace);
     expect(resolved.command).toContain(join(packageDir, "plugins", "org.eclipse.equinox.launcher_1.2.3.jar"));
     const configDir = resolved.command[resolved.command.indexOf("-configuration") + 1]!;
-    expect(normalize(configDir)).toBe(join(packageDir, `config_${process.platform}-${process.arch}`));
+    const configDirs: Partial<Record<NodeJS.Platform, string>> = { win32: "config_win", darwin: "config_mac" };
+    const expectedConfig = configDirs[process.platform] ?? "config_linux";
+    expect(normalize(configDir)).toBe(join(packageDir, expectedConfig));
     expect(resolved.command.join(" ")).not.toMatch(/[{}*]/u);
     expect(resolved.env.JAVA_HOME).toBe("/opt/java");
   });
