@@ -111,7 +111,8 @@ jobs:
         if: steps.npm_state.outputs.published != 'true'
         run: |
           npm ci --ignore-scripts
-          npm run format:check
+          # Older release commits lack the generated changelog exclusion.
+          npm run format:check -- '!CHANGELOG.md'
           npm run lint
           npm run typecheck
           npm test
