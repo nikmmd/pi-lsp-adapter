@@ -122,8 +122,11 @@ Built-in catalog entries currently include:
 | `yamlls`        | YAML                             | npm               |
 | `jsonls`        | JSON, JSONC                      | npm               |
 | `jdtls`         | Java                             | GitHub release    |
+| `clangd`        | C, C++                           | GitHub release    |
 
 You can override these definitions or add new server definitions in config.
+
+Managed clangd installs require `unzip` on `PATH`. The installer keeps clangd beside its bundled headers and libraries. During an update, allow disk space for both versions until the new installation is active.
 
 ## Configuration
 

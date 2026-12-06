@@ -1,16 +1,16 @@
-import { rm } from "node:fs/promises";
-import { join } from "node:path";
-import { getBinDir } from "../config/paths.js";
+import { appendFile, rm } from "node:fs/promises";
 import type { Catalog, InstallMode, InstalledServerMetadata, ServerDefinition } from "../registry/schema.js";
 import { ConfigError } from "../util/errors.js";
 import {
   getInstallBinName,
+  getManagedBinPath,
   getServerPackageDir,
   installServerBackend,
+  removeManagedRelease,
   type InstallerOptions,
   type InstallerResult,
 } from "./installers.js";
-import { readLockfile, removeServerLockfileEntry, writeServerLockfileEntry, type LockfileOptions } from "./lockfile.js";
+import { readLockfile, removeServerLockfileEntry, writeLockfile, type LockfileOptions } from "./lockfile.js";
 
 export type InstallConfirmer = (request: InstallConfirmationRequest) => Promise<boolean>;
 
@@ -125,7 +125,24 @@ export class LspInstallManager {
     return this.enqueueInstall(async () => {
       const server = this.getServer(serverId);
       const result = await this.backendInstaller(server, requestedVersion, this.installerOptions);
-      await writeServerLockfileEntry(serverId, result.metadata, this.lockfileOptions);
+      let previous: InstalledServerMetadata | undefined;
+      try {
+        const lockfile = await readLockfile(this.lockfileOptions);
+        previous = lockfile.servers[serverId];
+        lockfile.servers[serverId] = result.metadata;
+        await writeLockfile(lockfile, this.lockfileOptions);
+      } catch (error) {
+        if (previous?.packageDir !== result.metadata.packageDir) await removeManagedRelease(serverId, result.metadata);
+        throw error;
+      }
+      if (previous && result.metadata.installer === "github" && previous.packageDir !== result.metadata.packageDir) {
+        // A running Windows executable can keep its old directory locked.
+        // Cleanup must not turn an already published upgrade into an install failure.
+        await removeManagedRelease(serverId, previous).catch(async (error: unknown) => {
+          const warning = `Could not remove the previous release: ${String(error)}\n`;
+          await appendFile(result.logPath, warning).catch(() => undefined);
+        });
+      }
       return { serverId, metadata: result.metadata, logPath: result.logPath };
     });
   }
@@ -171,7 +188,7 @@ export function formatInstallCommand(serverId: string, requestedVersion?: string
 }
 
 async function removeManagedBin(server: ServerDefinition): Promise<void> {
-  if (server.install.type === "system") return;
+  if (server.install.type === "system" || (server.install.type === "github" && server.install.binPath)) return;
   const binName = getInstallBinName(server);
-  await rm(join(getBinDir(), binName), { force: true });
+  await rm(getManagedBinPath(binName), { force: true });
 }

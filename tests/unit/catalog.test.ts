@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { BUILTIN_CATALOG, BUILTIN_FILETYPE_RULES } from "../../src/registry/builtin.js";
 import { SUPPORTED_LANGUAGE_SERVER_IDS } from "../../src/registry/schema.js";
 
 describe("BUILTIN_CATALOG", () => {
-  it("contains the seven bundled server definitions", () => {
+  it("contains the eight bundled server definitions", () => {
     expect(Object.keys(BUILTIN_CATALOG.servers).sort()).toEqual([...SUPPORTED_LANGUAGE_SERVER_IDS].sort());
   });
 
@@ -11,6 +11,23 @@ describe("BUILTIN_CATALOG", () => {
     for (const server of Object.values(BUILTIN_CATALOG.servers)) {
       expect(Array.isArray(server.command)).toBe(true);
       expect(server.command.every((part) => typeof part === "string")).toBe(true);
+    }
+  });
+
+  it("selects the shipped clangd.exe in the Windows release", async () => {
+    const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+    vi.resetModules();
+    try {
+      Object.defineProperty(process, "platform", { ...original, value: "win32" });
+      // The catalogue selects its executable at module load; the static import already used the host platform.
+      const { BUILTIN_CATALOG: windows } = await import("../../src/registry/builtin.js");
+      expect(windows.servers.clangd.install).toMatchObject({
+        bin: "clangd.exe",
+        binPath: "clangd_{version}/bin/clangd.exe",
+      });
+    } finally {
+      Object.defineProperty(process, "platform", original);
+      vi.resetModules();
     }
   });
 
