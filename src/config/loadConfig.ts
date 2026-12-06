@@ -173,6 +173,12 @@ function mergeWarmup(
   return current;
 }
 
+function isValidMappingKey(field: "extensions" | "exactFilenames", key: string): boolean {
+  if (!key.trim() || key.includes("/") || key.includes("\\")) return false;
+  if (field === "exactFilenames") return true;
+  return key.startsWith(".") && key.length > 1 && !key.includes(".", 1) && !/\s/.test(key);
+}
+
 function mergeFiletypeOverrides(
   overrides: FiletypeOverrides,
   value: unknown,
@@ -194,9 +200,7 @@ function mergeFiletypeOverrides(
     }
 
     for (const [key, filetype] of Object.entries(entries)) {
-      const validKey =
-        field === "extensions" ? /^\.[^./\\\s]+$/.test(key) : key.trim().length > 0 && !/[/\\]/.test(key);
-      if (!validKey || typeof filetype !== "string" || filetype.trim().length === 0) {
+      if (!isValidMappingKey(field, key) || typeof filetype !== "string" || filetype.trim().length === 0) {
         warnings.push(
           `Ignoring invalid filetypeOverrides.${field} entry ${JSON.stringify(key)} in ${source.label} at ${source.path}: expected ${field === "extensions" ? "a dot-prefixed extension" : "an exact basename"} mapped to a non-empty filetype string.`,
         );
