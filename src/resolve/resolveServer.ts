@@ -168,6 +168,19 @@ async function resolveCommand(server: ServerDefinition, context: CommandResoluti
 
   const resolved: string[] = [];
   for (const [index, part] of server.command.entries()) {
+    if (
+      index === 0 &&
+      process.platform === "win32" &&
+      server.install.type === "npm" &&
+      part === `{installBin}/${server.install.bin}` &&
+      context.install?.installer === "npm" &&
+      context.install.resolvedCommand[1] &&
+      dirname(context.install.resolvedCommand[1]) === context.install.binDir
+    ) {
+      // Only substitute the launcher. The current template supplies its own arguments.
+      resolved.push(context.install.resolvedCommand[0]!, context.install.resolvedCommand[1]);
+      continue;
+    }
     // A bundle runs in place; its actual filename need not match its catalog alias.
     if (
       index === 0 &&
