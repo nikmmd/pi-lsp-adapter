@@ -9,171 +9,148 @@ on:
     types:
       - completed
   workflow_dispatch:
-    inputs:
-      ref:
-        description: Git ref to publish, defaults to main
-        required: false
-        default: main
 
 permissions:
-  contents: write
-  id-token: write
+  contents: read
 
 concurrency:
   group: publish
   cancel-in-progress: false
 
 jobs:
-  npm:
-    name: Publish to npm
+  release:
+    name: Prepare release
     runs-on: ubuntu-latest
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
-
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      sha: ${{ steps.release.outputs.sha }}
+      tag: ${{ steps.release.outputs.tag_name }}
     steps:
-      - name: Resolve publish ref
-        id: publish_ref
-        shell: bash
-        run: |
-          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
-            echo "ref=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=${{ inputs.ref }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Ignore superseded CI runs
+        id: current
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
-          ref: ${{ steps.publish_ref.outputs.ref }}
-          fetch-depth: 0
+          script: |
+            const { data } = await github.rest.repos.getBranch({ ...context.repo, branch: "main" });
+            const expected = context.eventName === "workflow_dispatch"
+              ? context.sha
+              : context.payload.workflow_run.head_sha;
+            return data.commit.sha === expected;
+
+      - name: Update release PR or create release
+        if: steps.current.outputs.result == 'true'
+        id: release
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+        with:
+          token: ${{ github.token }}
+          target-branch: main
+          config-file: .github/release-please-config.json
+          manifest-file: .github/release-please-manifest.json
+
+  package:
+    name: Verify and pack release
+    needs: release
+    if: needs.release.outputs.created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      published: ${{ steps.npm_state.outputs.published }}
+      dist_tag: ${{ steps.metadata.outputs.dist_tag }}
+    steps:
+      - name: Checkout released commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          # npm trusted publishing requires npm CLI 11.5.1+; Node 24 ships a compatible npm.
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Read release metadata
+        id: metadata
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync, appendFileSync } from "node:fs";
+          const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+          const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+          assert.match(pkg.version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/);
+          assert.equal(lock.version, pkg.version);
+          assert.equal(lock.packages[""].version, pkg.version);
+          assert.equal(process.env.RELEASE_TAG, `v${pkg.version}`);
+          appendFileSync(process.env.GITHUB_OUTPUT,
+            `name=${pkg.name}\nversion=${pkg.version}\ndist_tag=${pkg.version.includes("-") ? "next" : "latest"}\n`);
+          NODE
+
+      - name: Check npm publication state
+        id: npm_state
+        env:
+          PACKAGE_NAME: ${{ steps.metadata.outputs.name }}
+          PACKAGE_VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          versions=$(npm view "$PACKAGE_NAME" versions --json)
+          PUBLISHED_VERSIONS="$versions" node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+          const versions = JSON.parse(process.env.PUBLISHED_VERSIONS);
+          const published = versions.includes(process.env.PACKAGE_VERSION);
+          appendFileSync(process.env.GITHUB_OUTPUT, `published=${published}\n`);
+          NODE
+
+      - name: Verify released package
+        if: steps.npm_state.outputs.published != 'true'
+        run: |
+          npm ci --ignore-scripts
+          npm run format:check
+          npm run lint
+          npm run typecheck
+          npm test
+          mkdir -p "$RUNNER_TEMP/release-package"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/release-package"
+
+      - name: Upload verified package
+        if: steps.npm_state.outputs.published != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release-package/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  npm:
+    name: Publish to npm
+    needs: [release, package]
+    if: needs.package.outputs.published == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download verified package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-package
+          path: release-package
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          # npm Trusted Publishing requires npm CLI 11.5.1+.
           node-version: 24
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Show tool versions
-        run: |
-          node --version
-          npm --version
-
-      - name: Read release metadata
-        id: release
-        shell: bash
-        run: |
-          semver_regex='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
-
-          package_name=$(node -p "require('./package.json').name")
-          package_version=$(node -p "require('./package.json').version")
-          lockfile_version=$(node -p "require('./package-lock.json').version")
-          lockfile_root_version=$(node -p "require('./package-lock.json').packages[''].version")
-
-          if [[ ! "$package_version" =~ $semver_regex ]]; then
-            echo "::error::package.json version must be semver; got $package_version"
-            exit 1
-          fi
-          if [[ "$lockfile_version" != "$package_version" ]]; then
-            echo "::error::package-lock.json version ($lockfile_version) does not match package.json ($package_version)"
-            exit 1
-          fi
-          if [[ "$lockfile_root_version" != "$package_version" ]]; then
-            echo "::error::package-lock.json root package version ($lockfile_root_version) does not match package.json ($package_version)"
-            exit 1
-          fi
-
-          dist_tag="latest"
-          if [[ "$package_version" == *-* ]]; then
-            dist_tag="next"
-          fi
-
-          echo "package_name=$package_name" >> "$GITHUB_OUTPUT"
-          echo "version=$package_version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$package_version" >> "$GITHUB_OUTPUT"
-          echo "dist_tag=$dist_tag" >> "$GITHUB_OUTPUT"
-
-      - name: Check npm publication state
-        id: npm_state
-        shell: bash
-        run: |
-          package_name="${{ steps.release.outputs.package_name }}"
-          version="${{ steps.release.outputs.version }}"
-
-          set +e
-          published_version=$(npm view "$package_name@$version" version 2>/tmp/npm-view.err)
-          status=$?
-          set -e
-
-          if [[ "$status" -eq 0 && "$published_version" == "$version" ]]; then
-            echo "$package_name@$version is already published; skipping tag and publish."
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "$package_name@$version is not published yet."
-            echo "published=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install dependencies
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm ci
-
-      - name: Check formatting
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm run format:check
-
-      - name: Lint
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm run lint
-
-      - name: Typecheck
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm run typecheck
-
-      - name: Test
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm test
-
-      - name: Check release tag state
-        id: tag_state
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        shell: bash
-        run: |
-          tag="${{ steps.release.outputs.tag }}"
-          head_sha=$(git rev-parse HEAD)
-          remote_commit=$(git ls-remote --tags origin "refs/tags/$tag^{}" | awk '{print $1}')
-
-          if [[ -z "$remote_commit" ]]; then
-            remote_commit=$(git ls-remote --tags origin "refs/tags/$tag" | awk '{print $1}')
-          fi
-
-          if [[ -n "$remote_commit" && "$remote_commit" != "$head_sha" ]]; then
-            echo "::error::Remote tag $tag points to $remote_commit, but this publish is for $head_sha. Bump package.json to a new version or move the tag intentionally."
-            exit 1
-          fi
-
-          if [[ -n "$remote_commit" ]]; then
-            echo "Remote tag $tag already points at this commit."
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Remote tag $tag does not exist yet."
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Create release tag
-        if: ${{ steps.npm_state.outputs.published != 'true' && steps.tag_state.outputs.exists != 'true' }}
-        shell: bash
-        run: |
-          tag="${{ steps.release.outputs.tag }}"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$tag" -m "$tag"
-          git push origin "refs/tags/$tag"
-
-      - name: Check package contents
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm pack --dry-run
-
       - name: Publish package
-        if: ${{ steps.npm_state.outputs.published != 'true' }}
-        run: npm publish --access public --tag "${{ steps.release.outputs.dist_tag }}"
+        env:
+          DIST_TAG: ${{ needs.package.outputs.dist_tag }}
+        run: npm publish ./release-package/*.tgz --ignore-scripts --access public --tag "$DIST_TAG"

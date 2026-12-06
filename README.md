@@ -442,20 +442,25 @@ Run `/reload` in Pi after editing the extension.
 
 ## Release
 
-Publishing is CI-driven. Do not create release tags by hand. To cut a release, make a normal commit that bumps `package.json` and `package-lock.json`; after that commit lands on `main` and CI passes, `.github/workflows/publish.yml` creates the matching semver tag and publishes to npm.
+Releases are managed by [Release Please](https://github.com/googleapis/release-please). Use Conventional Commit messages (`fix:` for patches, `feat:` for minor releases, and `!` or `BREAKING CHANGE:` for breaking changes). Squash-merge PRs using a conventional title so release notes describe the shipped change. While the package is below 1.0.0, breaking changes bump the minor version.
 
-npm publishing uses Trusted Publishing for `.github/workflows/publish.yml`, so no npm token secret is required. The npm package must have a Trusted Publisher configured for `nikmmd/pi-lsp-adapter` and workflow filename `publish.yml`.
+After successful `main` CI, `.github/workflows/publish.yml` updates a release PR containing the version bumps and `CHANGELOG.md`. On bot-created or updated release PRs, a maintainer must select **Approve workflows to run** before CI starts. Review and merge that PR only after its checks pass. After its merge passes CI, Release Please creates the `v<version>` tag and GitHub Release. A read-only job verifies and packs that exact commit; a separate OIDC-enabled job publishes the tarball without checking out source, installing dependencies, or running package lifecycle scripts. Do not bump versions or create tags manually.
 
-```bash
-npm version 0.1.2 --no-git-tag-version
-git add package.json package-lock.json
-git commit -m "chore: release v0.1.2"
-git push origin main
-```
+### One-time setup
 
-Non-release pushes to `main` also trigger the publish workflow, but it exits without publishing when the current `package.json` version already exists on npm.
+In **Settings → Actions → General → Workflow permissions**, enable **Allow GitHub Actions to create and approve pull requests**. Release Please uses GitHub's short-lived, repository-scoped `GITHUB_TOKEN`; no personal access token, GitHub App key, or `RELEASE_PLEASE_TOKEN` secret is needed. CI for bot-created PRs requires maintainer approval; this workflow does not approve or merge PRs.
 
-Stable versions such as `0.1.2` publish with the npm `latest` dist-tag. Prerelease versions such as `0.2.0-beta.1` publish with the npm `next` dist-tag.
+npm publishing still uses OIDC Trusted Publishing for `nikmmd/pi-lsp-adapter` and workflow filename `publish.yml`; no npm token secret or real `_authToken` value is required. Keep that Trusted Publisher configuration unchanged. Any obsolete npm automation token should be revoked separately after confirming it is unused.
+
+Protect `main` with required PR review and passing CI. Public contributors must not be able to merge workflow changes without maintainer review. For an additional approval gate, configure a protected GitHub environment for the publishing job and bind the npm Trusted Publisher to that environment.
+
+### Recovery and release channels
+
+If verification or publication fails after the GitHub Release was created, use **Re-run failed jobs** on the original Publish run while its package artifact remains available (seven days). Re-running the whole workflow may not emit the existing release again. The verification job skips an already-published version and fails on registry lookup errors rather than treating them as an unpublished version.
+
+Use **Run workflow** on `main` to retry release PR creation after fixing repository permissions or setup. Superseded CI runs are ignored, and ordinary pushes do not publish unless Release Please creates a release.
+
+Stable versions publish with npm's `latest` dist-tag; versions containing a prerelease suffix publish with `next`. Release Please is bootstrapped from the existing `v0.1.4` release, so older commits are not included in the first generated release notes.
 
 ## Troubleshooting
 
