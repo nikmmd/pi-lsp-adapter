@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLspConfig } from "../../src/config/loadConfig.js";
 import { detectFiletype } from "../../src/detect/filetypes.js";
 import {
@@ -21,23 +21,18 @@ import {
 } from "../../src/config/paths.js";
 import { isProjectTrusted, loadTrustStore, trustProject, untrustProject } from "../../src/config/trust.js";
 
-let originalHome: string | undefined;
 let tempHome: string;
 let projectRoot: string;
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "pi-lsp-home-"));
   projectRoot = await mkdtemp(join(tmpdir(), "pi-lsp-project-"));
-  process.env.HOME = tempHome;
+  vi.stubEnv("HOME", tempHome);
+  vi.stubEnv("USERPROFILE", tempHome);
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = originalHome;
-  }
+  vi.unstubAllEnvs();
 
   await rm(tempHome, { recursive: true, force: true });
   await rm(projectRoot, { recursive: true, force: true });
@@ -68,7 +63,7 @@ describe("trust store", () => {
     const realProject = join(projectRoot, "real");
     const linkedProject = join(projectRoot, "linked");
     await mkdir(realProject, { recursive: true });
-    await symlink(realProject, linkedProject, "dir");
+    await symlink(realProject, linkedProject, process.platform === "win32" ? "junction" : "dir");
 
     await trustProject(linkedProject);
 

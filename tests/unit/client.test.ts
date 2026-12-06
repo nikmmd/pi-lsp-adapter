@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InitializeRequest, HoverRequest, PublishDiagnosticsNotification } from "vscode-languageserver-protocol";
 import type { Disposable } from "vscode-jsonrpc";
+import { URI } from "vscode-uri";
 import { LspClient, type LspConnection, type LspServerProcess } from "../../src/lsp/client.js";
 import { LspProcessRegistry, type ProcessProbe } from "../../src/lsp/processRegistry.js";
 import type { ResolvedServerConfig } from "../../src/registry/schema.js";
@@ -175,7 +176,7 @@ describe("LspClient", () => {
 
     const uri = await client.syncFile(join(tempDir, "index.ts"), "typescript", "const x = 1;\n");
 
-    expect(uri).toContain(tempDir);
+    expect(uri).toBe(URI.file(join(tempDir, "index.ts")).toString());
     const didOpen = connection.notifications.find((n) => n.method === "textDocument/didOpen");
     expect(didOpen).toBeDefined();
     expect(didOpen!.params).toMatchObject({

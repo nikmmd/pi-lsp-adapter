@@ -3,7 +3,7 @@ import { gzipSync } from "node:zlib";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBinDir, getLockfilePath, getLogsDir, getManagedLspRoot, getPackagesDir } from "../../src/config/paths.js";
 import {
   buildGithubAssetUrl,
@@ -20,21 +20,21 @@ import { BUILTIN_CATALOG } from "../../src/registry/builtin.js";
 import type { InstalledServerMetadata, ServerDefinition } from "../../src/registry/schema.js";
 import { ConfigError } from "../../src/util/errors.js";
 
-let originalHome: string | undefined;
 let tempHome: string;
+const executableSuffix = process.platform === "win32" ? ".CMD" : "";
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "pi-lsp-install-home-"));
-  process.env.HOME = tempHome;
+  vi.stubEnv("HOME", tempHome);
+  vi.stubEnv("USERPROFILE", tempHome);
+  vi.stubGlobal("fetch", () => {
+    throw new Error("Unexpected network download: provide a downloadFile fixture");
+  });
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = originalHome;
-  }
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 
   await rm(tempHome, { recursive: true, force: true });
 });
@@ -188,7 +188,7 @@ describe("installer backends", () => {
 
   it("uses an existing PATH language-server binary before managed installs", async () => {
     const binDir = join(tempHome, "system-bin");
-    const executable = join(binDir, "pyright-langserver");
+    const executable = join(binDir, `pyright-langserver${executableSuffix}`);
     await createExecutable(executable);
 
     const result = await installServerBackend(BUILTIN_CATALOG.servers.pyright, undefined, {
@@ -208,7 +208,7 @@ describe("installer backends", () => {
 
   it("bypasses system binary discovery when the user requests an exact version", async () => {
     const binDir = join(tempHome, "system-bin");
-    await createExecutable(join(binDir, "pyright-langserver"));
+    await createExecutable(join(binDir, `pyright-langserver${executableSuffix}`));
     const invocations: string[][] = [];
 
     await installServerBackend(BUILTIN_CATALOG.servers.pyright, "1.1.410", {
@@ -226,7 +226,7 @@ describe("installer backends", () => {
 
   it("uses a PATH jdtls wrapper instead of the managed Java launcher template", async () => {
     const binDir = join(tempHome, "system-bin");
-    const executable = join(binDir, "jdtls");
+    const executable = join(binDir, `jdtls${executableSuffix}`);
     await createExecutable(executable);
 
     const result = await installServerBackend(BUILTIN_CATALOG.servers.jdtls, undefined, {
@@ -380,9 +380,8 @@ describe("installer backends", () => {
     "resolves system commands through an MSYS-style POSIX PATH on Windows",
     async () => {
       const binDir = join(tempHome, "system-bin");
-      const executable = join(binDir, "gopls.EXE");
-      await mkdir(binDir, { recursive: true });
-      await writeFile(executable, "binary", "utf8");
+      const executable = join(binDir, "gopls.CMD");
+      await createExecutable(executable);
 
       // Convert "C:\Users\...\system-bin" to the "/c/Users/.../system-bin" form
       // Git Bash exposes, then chain a couple of POSIX entries so the splitter
@@ -404,11 +403,8 @@ describe("installer backends", () => {
 
   it("resolves system installer commands through PATH", async () => {
     const binDir = join(tempHome, "system-bin");
-    const executable = join(binDir, "pyright-langserver");
-    await mkdir(binDir, { recursive: true });
-    await writeFile(executable, "#!/bin/sh\nexit 0\n", "utf8");
-    await chmod(executable, 0o755);
-
+    const executable = join(binDir, `pyright-langserver${executableSuffix}`);
+    await createExecutable(executable);
     const server: ServerDefinition = {
       ...BUILTIN_CATALOG.servers.pyright,
       install: { type: "system", command: ["pyright-langserver", "--stdio"] },
@@ -626,7 +622,7 @@ async function createNpmBin(args: string[], binName: string): Promise<void> {
 
 async function createExecutable(path: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, "#!/bin/sh\nexit 0\n", "utf8");
+  await writeFile(path, path.endsWith(".CMD") ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n", "utf8");
   await chmod(path, 0o755);
 }
 

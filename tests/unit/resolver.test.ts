@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBinDir, getPackagesDir, getWorkspacesDir } from "../../src/config/paths.js";
 import { BUILTIN_CATALOG } from "../../src/registry/builtin.js";
 import type { InstalledServerMetadata, ServerDefinition } from "../../src/registry/schema.js";
@@ -9,23 +9,20 @@ import { resolveServerConfig } from "../../src/resolve/resolveServer.js";
 import { MissingEnvironmentVariableError } from "../../src/util/errors.js";
 import { hashPath } from "../../src/util/hash.js";
 
-let originalHome: string | undefined;
 let tempHome: string;
 let rootDir: string;
+const venvBin = process.platform === "win32" ? "Scripts" : "bin";
+const pythonExecutable = process.platform === "win32" ? "python.exe" : "python";
 
 beforeEach(async () => {
-  originalHome = process.env.HOME;
   tempHome = await mkdtemp(join(tmpdir(), "pi-lsp-resolver-home-"));
   rootDir = await mkdtemp(join(tmpdir(), "pi-lsp-resolver-root-"));
-  process.env.HOME = tempHome;
+  vi.stubEnv("HOME", tempHome);
+  vi.stubEnv("USERPROFILE", tempHome);
 });
 
 afterEach(async () => {
-  if (originalHome === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = originalHome;
-  }
+  vi.unstubAllEnvs();
 
   await rm(tempHome, { recursive: true, force: true });
   await rm(rootDir, { recursive: true, force: true });
@@ -147,8 +144,8 @@ describe("resolveServerConfig", () => {
   });
 
   it("detects Python .venv and prepends its bin directory without overriding explicit interpreter settings", async () => {
-    await mkdir(join(rootDir, ".venv", "bin"), { recursive: true });
-    await writeFile(join(rootDir, ".venv", "bin", "python"), "", "utf8");
+    await mkdir(join(rootDir, ".venv", venvBin), { recursive: true });
+    await writeFile(join(rootDir, ".venv", venvBin, pythonExecutable), "", "utf8");
 
     const implicit = await resolveServerConfig({
       server: BUILTIN_CATALOG.servers.pyright,
@@ -157,8 +154,8 @@ describe("resolveServerConfig", () => {
       processEnv: { HOME: tempHome, PATH: "/usr/bin" },
     });
 
-    expect(implicit.env.PATH).toBe(`${join(rootDir, ".venv", "bin")}${delimiter}/usr/bin`);
-    expect(implicit.settings["python.defaultInterpreterPath"]).toBe(join(rootDir, ".venv", "bin", "python"));
+    expect(implicit.env.PATH).toBe(`${join(rootDir, ".venv", venvBin)}${delimiter}/usr/bin`);
+    expect(implicit.settings["python.defaultInterpreterPath"]).toBe(join(rootDir, ".venv", venvBin, pythonExecutable));
 
     const explicitServer: ServerDefinition = {
       ...BUILTIN_CATALOG.servers.pyright,
@@ -178,9 +175,9 @@ describe("resolveServerConfig", () => {
   });
 
   it("prefers VIRTUAL_ENV over local Python virtualenv directories", async () => {
-    await mkdir(join(rootDir, ".venv", "bin"), { recursive: true });
+    await mkdir(join(rootDir, ".venv", venvBin), { recursive: true });
     const externalVenv = join(tempHome, "venvs", "project");
-    await mkdir(join(externalVenv, "bin"), { recursive: true });
+    await mkdir(join(externalVenv, venvBin), { recursive: true });
 
     const resolved = await resolveServerConfig({
       server: BUILTIN_CATALOG.servers.pyright,
@@ -189,8 +186,8 @@ describe("resolveServerConfig", () => {
       processEnv: { HOME: tempHome, PATH: "/usr/bin", VIRTUAL_ENV: externalVenv },
     });
 
-    expect(resolved.env.PATH).toBe(`${join(externalVenv, "bin")}${delimiter}/usr/bin`);
-    expect(resolved.settings["python.defaultInterpreterPath"]).toBe(join(externalVenv, "bin", "python"));
+    expect(resolved.env.PATH).toBe(`${join(externalVenv, venvBin)}${delimiter}/usr/bin`);
+    expect(resolved.settings["python.defaultInterpreterPath"]).toBe(join(externalVenv, venvBin, pythonExecutable));
   });
 
   it("resolves JDT LS install, platform, launcher wildcard, and workspace placeholders", async () => {
