@@ -30,8 +30,11 @@ function detectFromOverrides(
 ): string | undefined {
   if (!overrides) return undefined;
 
-  const exactFilenames = { ...overrides.filenames, ...overrides.exactFilenames };
-  return lookupCaseInsensitive(exactFilenames, basenameKey) ?? lookupCaseInsensitive(overrides.extensions, extension);
+  return (
+    lookupCaseInsensitive(overrides.exactFilenames, basenameKey) ??
+    lookupCaseInsensitive(overrides.filenames, basenameKey) ??
+    lookupCaseInsensitive(overrides.extensions, extension)
+  );
 }
 
 function detectFromContent(content: string | undefined): string | undefined {

@@ -14,7 +14,7 @@ import { LspRuntimeManager } from "../../src/lsp/runtimeManager.js";
 import type { LspConnection, LspServerProcess } from "../../src/lsp/client.js";
 import { LspProcessRegistry, type ProcessProbe } from "../../src/lsp/processRegistry.js";
 import type { LspInstallManager } from "../../src/install/manager.js";
-import type { LoadLspConfigResult } from "../../src/config/loadConfig.js";
+import { loadLspConfig, type LoadLspConfigResult } from "../../src/config/loadConfig.js";
 import type { ServerDefinition } from "../../src/registry/schema.js";
 
 let tempDir: string;
@@ -61,6 +61,68 @@ describe("LspRuntimeManager", () => {
     await expect(runtime.registry.list()).resolves.toEqual([
       expect.objectContaining({ serverId: "vtsls", rootDir: projectDir, pid: 5000, ownerPid: process.pid }),
     ]);
+  });
+
+  it("uses loaded project overrides for extension and exact-filename runtime selection and document language ids", async () => {
+    await mkdir(join(projectDir, ".pi"), { recursive: true });
+    await writeFile(
+      join(projectDir, ".pi", "lsp.json"),
+      JSON.stringify({
+        filetypeOverrides: {
+          extensions: { ".mts": "typescript", ".json": "json" },
+          exactFilenames: { "special.json": "typescript" },
+        },
+      }),
+    );
+    const loaded = await loadLspConfig({ cwd: projectDir });
+    expect(loaded.warnings).toEqual([]);
+    const connections: FakeConnection[] = [];
+    const runtime = runtimeManager({
+      config: { ...config("auto"), filetypeOverrides: loaded.filetypeOverrides },
+      connectionFactory: (process) => {
+        const connection = new FakeConnection(process.pid!);
+        connections.push(connection);
+        return connection;
+      },
+    });
+
+    for (const path of ["src/module.MTS", "special.json"]) {
+      await writeFile(join(projectDir, path), "{}\n");
+      expect((await runtime.hover(path, 0, 0)).serverId).toBe("vtsls");
+    }
+
+    expect(
+      connections[0]?.notifications.filter((entry) => entry.method === DidOpenTextDocumentNotification.method),
+    ).toEqual([
+      expect.objectContaining({
+        params: {
+          textDocument: expect.objectContaining({
+            languageId: "typescript",
+            uri: expect.stringContaining("module.MTS"),
+          }),
+        },
+      }),
+      expect.objectContaining({
+        params: {
+          textDocument: expect.objectContaining({
+            languageId: "typescript",
+            uri: expect.stringContaining("special.json"),
+          }),
+        },
+      }),
+    ]);
+    expect(runtime.activeClients()).toEqual([{ id: `vtsls:${projectDir}`, serverId: "vtsls", rootDir: projectDir }]);
+    await runtime.shutdown();
+  });
+
+  it("reports no-server when an override names a filetype not claimed by a configured server", async () => {
+    await writeFile(join(projectDir, "src", "index.custom"), "{}\n");
+    const runtime = runtimeManager({
+      config: { ...config("auto"), filetypeOverrides: { extensions: { ".custom": "custom" } } },
+    });
+
+    await expect(runtime.hover("src/index.custom", 0, 0)).rejects.toMatchObject({ code: "no-server" });
+    await expect(runtime.registry.list()).resolves.toEqual([]);
   });
 
   it("falls back to cwd as root when no root marker is found", async () => {
@@ -215,6 +277,7 @@ function runtimeManager(
     spawner?: () => LspServerProcess;
     connectionFactory?: (process: LspServerProcess) => LspConnection;
     installManager?: LspInstallManager;
+    config?: LoadLspConfigResult;
   } = {},
 ): LspRuntimeManager & {
   registry: LspProcessRegistry;
@@ -228,7 +291,7 @@ function runtimeManager(
   const runtime = new LspRuntimeManager({
     cwd: projectDir,
     ownerId: "owner-test",
-    config: config(options.installMode ?? "auto"),
+    config: options.config ?? config(options.installMode ?? "auto"),
     installManager: options.installManager ?? fakeInstallManager(options.installed ?? true),
     processRegistry: registry,
     lockfileOptions: { lockfilePath: join(tempDir, "lsp.lock.json") },

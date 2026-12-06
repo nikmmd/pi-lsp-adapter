@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
+import type { FiletypeOverrides } from "../detect/filetypes.js";
 import { isNodeError, isPlainObject, isPythonServerId, messageFromError } from "../util/helpers.js";
 import { BUILTIN_CATALOG } from "../registry/builtin.js";
 import { parseServerDefinition } from "../registry/schema.js";
@@ -18,12 +19,14 @@ export interface LoadLspConfigResult {
   warnings: string[];
   installMode: InstallMode;
   warmup: boolean;
+  filetypeOverrides?: FiletypeOverrides;
 }
 
 interface RawLspConfig {
   installMode?: unknown;
   warmup?: unknown;
   servers?: unknown;
+  filetypeOverrides?: unknown;
 }
 
 interface ConfigSource {
@@ -62,6 +65,7 @@ export async function loadLspConfig(input: LoadLspConfigInput): Promise<LoadLspC
   const catalog = deepClone(BUILTIN_CATALOG);
   let installMode: InstallMode = "prompt";
   let warmup = true;
+  const filetypeOverrides: FiletypeOverrides = {};
   const projectRoot = input.projectRoot ?? input.cwd;
   const projectTrusted = await isProjectTrusted(projectRoot);
 
@@ -87,9 +91,10 @@ export async function loadLspConfig(input: LoadLspConfigInput): Promise<LoadLspC
     installMode = mergeInstallMode(installMode, config.installMode, source, projectRoot, warnings);
     warmup = mergeWarmup(warmup, config.warmup, source, projectRoot, warnings);
     mergeServers(catalog, config.servers, source, projectRoot, warnings);
+    mergeFiletypeOverrides(filetypeOverrides, config.filetypeOverrides, source, warnings);
   }
 
-  return { catalog, warnings, installMode, warmup };
+  return { catalog, warnings, installMode, warmup, filetypeOverrides };
 }
 
 async function readConfig(source: ConfigSource, warnings: string[]): Promise<RawLspConfig | undefined> {
@@ -166,6 +171,42 @@ function mergeWarmup(
 
   warnings.push(`Ignoring invalid warmup in ${source.label} at ${source.path}: expected true or false.`);
   return current;
+}
+
+function mergeFiletypeOverrides(
+  overrides: FiletypeOverrides,
+  value: unknown,
+  source: ConfigSource,
+  warnings: string[],
+): void {
+  if (value === undefined) return;
+  if (!isPlainObject(value)) {
+    warnings.push(`Ignoring filetypeOverrides in ${source.label} at ${source.path}: expected an object.`);
+    return;
+  }
+
+  for (const field of ["extensions", "exactFilenames"] as const) {
+    const entries = value[field];
+    if (entries === undefined) continue;
+    if (!isPlainObject(entries)) {
+      warnings.push(`Ignoring filetypeOverrides.${field} in ${source.label} at ${source.path}: expected an object.`);
+      continue;
+    }
+
+    for (const [key, filetype] of Object.entries(entries)) {
+      const validKey =
+        field === "extensions" ? /^\.[^./\\\s]+$/.test(key) : key.trim().length > 0 && !/[/\\]/.test(key);
+      if (!validKey || typeof filetype !== "string" || filetype.trim().length === 0) {
+        warnings.push(
+          `Ignoring invalid filetypeOverrides.${field} entry ${JSON.stringify(key)} in ${source.label} at ${source.path}: expected ${field === "extensions" ? "a dot-prefixed extension" : "an exact basename"} mapped to a non-empty filetype string.`,
+        );
+        continue;
+      }
+
+      const rules = (overrides[field] ??= Object.create(null) as Record<string, string>);
+      rules[key.toLowerCase()] = filetype.trim();
+    }
+  }
 }
 
 function mergeServers(

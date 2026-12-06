@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadLspConfig } from "../../src/config/loadConfig.js";
+import { detectFiletype } from "../../src/detect/filetypes.js";
 import {
   getBinDir,
   getCacheDir,
@@ -86,6 +87,112 @@ describe("trust store", () => {
 });
 
 describe("loadLspConfig", () => {
+  it("layers filetype mappings case-insensitively and prefers exact names over extensions, built-ins, and content", async () => {
+    await writeJson(getUserConfigPath(), {
+      filetypeOverrides: {
+        extensions: { ".MTS": "json", ".pyi": "python", ".ts": "javascript" },
+        exactFilenames: { "Special.TS": "yaml", Dockerfile: "dockerfile" },
+      },
+    });
+    await writeJson(getProjectConfigPath(projectRoot), {
+      filetypeOverrides: {
+        extensions: { ".mts": "typescript" },
+        exactFilenames: { "special.ts": "python" },
+      },
+    });
+
+    const result = await loadLspConfig({ cwd: projectRoot });
+
+    expect(result.warnings).toEqual([]);
+    expect(result.filetypeOverrides).toEqual({
+      extensions: { ".mts": "typescript", ".pyi": "python", ".ts": "javascript" },
+      exactFilenames: { "special.ts": "python", dockerfile: "dockerfile" },
+    });
+    for (const [path, expected] of [
+      ["module.MTS", "typescript"],
+      ["stub.pyi", "python"],
+      ["app.ts", "javascript"],
+      ["src/SPECIAL.ts", "python"],
+      ["Dockerfile", "dockerfile"],
+      ["main.go", "go"],
+      ["data.unknown", "json"],
+    ]) {
+      expect(detectFiletype({ path, content: "{}", overrides: result.filetypeOverrides })).toBe(expected);
+    }
+  });
+
+  it.each([null, [], "typescript"])(
+    "warns and preserves global mappings for invalid override objects: %j",
+    async (value) => {
+      await writeJson(getUserConfigPath(), { filetypeOverrides: { extensions: { ".mts": "typescript" } } });
+      await writeJson(getProjectConfigPath(projectRoot), { filetypeOverrides: value });
+
+      const result = await loadLspConfig({ cwd: projectRoot });
+
+      expect(detectFiletype({ path: "app.mts", overrides: result.filetypeOverrides })).toBe("typescript");
+      expect(result.warnings).toEqual([expect.stringContaining("Ignoring filetypeOverrides in project config")]);
+    },
+  );
+
+  it.each(["extensions", "exactFilenames"])(
+    "warns on malformed %s maps without discarding other mappings",
+    async (field) => {
+      await writeJson(getUserConfigPath(), { filetypeOverrides: { extensions: { ".mts": "typescript" } } });
+      await writeJson(getProjectConfigPath(projectRoot), { filetypeOverrides: { [field]: [] } });
+
+      const result = await loadLspConfig({ cwd: projectRoot });
+
+      expect(detectFiletype({ path: "app.mts", overrides: result.filetypeOverrides })).toBe("typescript");
+      expect(result.warnings).toEqual([expect.stringContaining(`Ignoring filetypeOverrides.${field}`)]);
+    },
+  );
+
+  it("skips invalid mapping entries while retaining valid entries and previous values", async () => {
+    await writeJson(getUserConfigPath(), { filetypeOverrides: { extensions: { ".mts": "typescript" } } });
+    await writeJson(getProjectConfigPath(projectRoot), {
+      filetypeOverrides: {
+        extensions: {
+          ".mts": 42,
+          ".cts": "typescript",
+          pyi: "python",
+          ".": "python",
+          ".foo/bar": "json",
+          ".blank": " ",
+        },
+        exactFilenames: {
+          "": "json",
+          "src/config": "json",
+          "src\\config": "json",
+          Makefile: false,
+          "Cargo.lock": "toml",
+        },
+      },
+    });
+
+    const result = await loadLspConfig({ cwd: projectRoot });
+
+    expect(result.filetypeOverrides).toEqual({
+      extensions: { ".mts": "typescript", ".cts": "typescript" },
+      exactFilenames: { "cargo.lock": "toml" },
+    });
+    expect(result.warnings).toHaveLength(9);
+    expect(result.warnings.every((warning) => warning.includes("Ignoring invalid filetypeOverrides."))).toBe(true);
+    expect(result.warnings.every((warning) => warning.includes(getProjectConfigPath(projectRoot)))).toBe(true);
+  });
+
+  it("handles prototype-like exact filenames as literal keys", async () => {
+    await writeJson(getProjectConfigPath(projectRoot), {
+      filetypeOverrides: { exactFilenames: JSON.parse('{"__proto__":"typescript","constructor":"json"}') },
+    });
+
+    const result = await loadLspConfig({ cwd: projectRoot });
+
+    expect(result.warnings).toEqual([]);
+    expect(detectFiletype({ path: "__proto__", overrides: result.filetypeOverrides })).toBe("typescript");
+    expect(detectFiletype({ path: "constructor", overrides: result.filetypeOverrides })).toBe("json");
+    expect(detectFiletype({ path: "unconfigured", overrides: result.filetypeOverrides })).toBeUndefined();
+  });
+
   it("defaults warmup to enabled and lets global config disable it", async () => {
     expect((await loadLspConfig({ cwd: projectRoot, projectRoot })).warmup).toBe(true);
 

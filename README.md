@@ -173,11 +173,12 @@ Do not put extension source code under `~/.pi/agent/lsp/`; that directory is onl
 
 ### Top-level config fields
 
-| Field         | Default    | Behavior                                                                                       |
-| ------------- | ---------- | ---------------------------------------------------------------------------------------------- |
-| `installMode` | `"prompt"` | Missing servers are installed only when explicitly requested or interactively confirmed.       |
-| `warmup`      | `true`     | Pi `read` calls for supported source files start matching installed servers in the background. |
-| `servers`     | `{}`       | Per-server overrides merged into the built-in catalog.                                         |
+| Field               | Default    | Behavior                                                                                                   |
+| ------------------- | ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `installMode`       | `"prompt"` | Missing servers are installed only when explicitly requested or interactively confirmed.                   |
+| `warmup`            | `true`     | Pi `read` calls for supported source files start matching installed servers in the background.             |
+| `servers`           | `{}`       | Per-server overrides merged into the built-in catalog.                                                     |
+| `filetypeOverrides` | `{}`       | Extension and exact-filename mappings, layered global then project; project mappings do not require trust. |
 
 `installMode` can be:
 
@@ -224,6 +225,25 @@ Tune Pyright analysis from project config without changing executables:
   }
 }
 ```
+
+Map additional file extensions or exact basenames to a configured server's filetype in either config file:
+
+```json
+{
+  "filetypeOverrides": {
+    "extensions": {
+      ".mts": "typescript",
+      ".cts": "typescript",
+      ".pyi": "python"
+    },
+    "exactFilenames": {
+      "tsconfig.custom": "json"
+    }
+  }
+}
+```
+
+Keys are case-insensitive. Extension keys include the leading dot and match the last suffix; exact filenames are basenames, not paths or globs. Project entries replace matching global entries while preserving other mappings. Exact-filename overrides win over extension overrides, then built-in mappings, then content detection. Invalid maps or entries produce config warnings and are ignored without discarding valid mappings. Mapping a filetype does not install or add a server: a configured server's `filetypes` must include it.
 
 ### Server override fields
 

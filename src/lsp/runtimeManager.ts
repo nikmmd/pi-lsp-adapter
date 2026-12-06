@@ -345,7 +345,8 @@ export class LspRuntimeManager {
     const resolvedPath = this.resolvePath(filePath);
     const text = await readFile(resolvedPath, "utf8");
     const cached = this.filetypeCache.get(resolvedPath);
-    const filetype = cached ?? detectFiletype({ path: resolvedPath, content: text });
+    const filetype =
+      cached ?? detectFiletype({ path: resolvedPath, content: text, overrides: this.config.filetypeOverrides });
     if (cached === undefined) {
       if (filetype) this.filetypeCache.set(resolvedPath, filetype);
     }
