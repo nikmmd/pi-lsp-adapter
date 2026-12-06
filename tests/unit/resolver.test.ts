@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, join, normalize, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getBinDir, getPackagesDir, getWorkspacesDir } from "../../src/config/paths.js";
 import { BUILTIN_CATALOG } from "../../src/registry/builtin.js";
@@ -211,7 +211,8 @@ describe("resolveServerConfig", () => {
     const expectedWorkspace = join(getWorkspacesDir(), "jdtls", hashPath(rootDir));
     expect(resolved.command).toContain(expectedWorkspace);
     expect(resolved.command).toContain(join(packageDir, "plugins", "org.eclipse.equinox.launcher_1.2.3.jar"));
-    expect(resolved.command).toContain(join(packageDir, `config_${process.platform}-${process.arch}`));
+    const configDir = resolved.command[resolved.command.indexOf("-configuration") + 1]!;
+    expect(normalize(configDir)).toBe(join(packageDir, `config_${process.platform}-${process.arch}`));
     expect(resolved.command.join(" ")).not.toMatch(/[{}*]/u);
     expect(resolved.env.JAVA_HOME).toBe("/opt/java");
   });

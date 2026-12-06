@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,15 +64,16 @@ describe("trust store", () => {
     const linkedProject = join(projectRoot, "linked");
     await mkdir(realProject, { recursive: true });
     await symlink(realProject, linkedProject, process.platform === "win32" ? "junction" : "dir");
+    const canonicalProject = await realpath(realProject);
 
     await trustProject(linkedProject);
 
     expect(await isProjectTrusted(realProject)).toBe(true);
     const store = await loadTrustStore();
-    expect(store.trustedProjects).toEqual([realProject]);
+    expect(store.trustedProjects).toEqual([canonicalProject]);
 
     const trustJson = JSON.parse(await readFile(getTrustStorePath(), "utf8")) as { trustedProjects: string[] };
-    expect(trustJson.trustedProjects).toEqual([realProject]);
+    expect(trustJson.trustedProjects).toEqual([canonicalProject]);
 
     await untrustProject(realProject);
 
@@ -382,7 +383,7 @@ describe("loadLspConfig", () => {
       type: "github",
       version: "23.0.0",
       platformTokens: { linux: "linux", darwin: "mac", win32: "windows" },
-      bin: "clangd",
+      bin: process.platform === "win32" ? "clangd.exe" : "clangd",
     });
   });
 
