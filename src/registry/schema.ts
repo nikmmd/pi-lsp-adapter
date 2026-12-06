@@ -85,6 +85,7 @@ export interface FiletypeRules {
 export interface LspConfig {
   installMode?: InstallMode;
   warmup?: boolean;
+  filetypeOverrides?: FiletypeRules;
   servers?: Record<string, Partial<ServerDefinition>>;
   trustedProjects?: string[];
 }

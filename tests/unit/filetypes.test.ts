@@ -97,7 +97,7 @@ describe("detectFiletype", () => {
         path: "MyFile",
         overrides: {
           filenames: { MyFile: "json" },
-          exactFilenames: { MyFile: "yaml" },
+          exactFilenames: { myfile: "yaml" },
         },
       }),
     ).toBe("yaml");
