@@ -155,13 +155,13 @@ export class LspInstallManager {
     return this.enqueueInstall(async () => {
       const server = this.getServer(serverId);
       const lockfile = await readLockfile(this.lockfileOptions);
-      const existed = lockfile.servers[serverId] !== undefined;
+      const metadata = lockfile.servers[serverId];
 
       await removeServerLockfileEntry(serverId, this.lockfileOptions);
       await rm(getServerPackageDir(serverId), { recursive: true, force: true });
-      await removeManagedBin(server);
+      if (metadata) await removeManagedBin(server, metadata);
 
-      return { serverId, removed: existed };
+      return { serverId, removed: metadata !== undefined };
     });
   }
 
@@ -187,8 +187,9 @@ export function formatInstallCommand(serverId: string, requestedVersion?: string
   return `/lsp install ${requestedVersion ? `${serverId}@${requestedVersion}` : serverId}`;
 }
 
-async function removeManagedBin(server: ServerDefinition): Promise<void> {
+async function removeManagedBin(server: ServerDefinition, metadata: InstalledServerMetadata): Promise<void> {
   if (server.install.type === "system" || (server.install.type === "github" && server.install.binPath)) return;
   const binName = getInstallBinName(server);
-  await rm(getManagedBinPath(binName), { force: true });
+  const path = getManagedBinPath(binName);
+  if (metadata.installer !== "system" && metadata.resolvedCommand[0] === path) await rm(path, { force: true });
 }

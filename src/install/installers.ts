@@ -7,6 +7,7 @@ import {
   mkdir,
   mkdtemp,
   open,
+  readFile,
   realpath,
   rm,
   stat,
@@ -92,8 +93,11 @@ export function buildNpmInstallCommand(
   const packageDir = getServerPackageDir(serverId);
   const packages = resolveNpmPackages(install.packages, requestedVersion);
   const invocation: CommandInvocation = {
-    command: "npm",
+    command: process.platform === "win32" ? process.execPath : "npm",
     args: [
+      ...(process.platform === "win32"
+        ? [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")]
+        : []),
       "install",
       "--prefix",
       packageDir,
@@ -183,7 +187,15 @@ async function trySystemInstall(
   if (requestedVersion || server.install.type === "system") return undefined;
 
   try {
-    return await installSystemServer(server, buildSystemFallbackInstall(server), undefined, options);
+    const result = await installSystemServer(server, buildSystemFallbackInstall(server), undefined, options);
+    if (
+      process.platform === "win32" &&
+      server.install.type === "npm" &&
+      /\.(cmd|bat)$/i.test(result.metadata.resolvedCommand[0]!)
+    ) {
+      return undefined; // npm's shell shims cannot be launched directly.
+    }
+    return result;
   } catch (error) {
     if (error instanceof MissingBinaryError) return undefined;
     throw error;
@@ -240,22 +252,54 @@ async function installNpmServer(
   await mkdir(packageDir, { recursive: true });
   await runChecked(runner, command);
 
-  const packageBin = join(packageDir, "node_modules", ".bin", install.bin);
-  const resolvedBin = getManagedBinPath(install.bin);
-  await linkExecutable(packageBin, resolvedBin, server.id);
+  let launcher: string[];
+  let binDir: string;
+  if (process.platform === "win32") {
+    const entry = await resolveNpmEntry(packageDir, install, server.id);
+    launcher = [process.execPath, entry];
+    binDir = dirname(entry);
+  } else {
+    const resolvedBin = getManagedBinPath(install.bin);
+    await linkExecutable(join(packageDir, "node_modules", ".bin", install.bin), resolvedBin, server.id);
+    launcher = [resolvedBin];
+    binDir = getBinDir();
+  }
 
   return {
     metadata: createInstalledServerMetadata({
       installer: "npm",
       requestedVersion,
       packages: resolveNpmPackages(install.packages, requestedVersion),
-      resolvedCommand: [resolvedBin, ...commandArgsFromServerTemplate(server.command)],
+      resolvedCommand: [...launcher, ...commandArgsFromServerTemplate(server.command)],
       packageDir,
-      binDir: getBinDir(),
+      binDir,
       installedAt: options.now,
     }),
     logPath: getInstallLogPath(server.id),
   };
+}
+
+async function resolveNpmEntry(packageDir: string, install: NpmInstallSpec, serverId: string): Promise<string> {
+  for (const name of Object.keys(install.packages)) {
+    const root = join(packageDir, "node_modules", ...name.split("/").map(fileName));
+    let manifest: { bin?: string | Record<string, unknown> };
+    try {
+      manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    const bin = manifest.bin;
+    const entry = typeof bin === "string" ? (basename(name) === install.bin ? bin : undefined) : bin?.[install.bin];
+    if (typeof entry !== "string" || !entry) continue;
+    const path = resolve(root, entry);
+    await assertExecutable(path, path, serverId);
+    if (!(await realpath(path)).startsWith(`${await realpath(root)}${sep}`)) {
+      throw new ConfigError(`npm executable outside its package directory: ${path}`);
+    }
+    return path;
+  }
+  throw new MissingBinaryError(serverId, install.bin);
 }
 
 async function installGoServer(

@@ -18,6 +18,7 @@ import { formatInstallCommand, LspInstallManager, type BackendInstaller } from "
 import { parseServerVersionSpec } from "../../src/install/version.js";
 import { BUILTIN_CATALOG } from "../../src/registry/builtin.js";
 import type { InstalledServerMetadata, ServerDefinition } from "../../src/registry/schema.js";
+import { resolveServerConfig } from "../../src/resolve/resolveServer.js";
 import { ConfigError } from "../../src/util/errors.js";
 
 let tempHome: string;
@@ -126,8 +127,11 @@ describe("installer backends", () => {
     const command = buildNpmInstallCommand("pyright", install, "1.1.405");
 
     expect(command).toEqual({
-      command: "npm",
+      command: process.platform === "win32" ? process.execPath : "npm",
       args: [
+        ...(process.platform === "win32"
+          ? [join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")]
+          : []),
         "install",
         "--prefix",
         join(getPackagesDir(), "pyright"),
@@ -139,42 +143,48 @@ describe("installer backends", () => {
     });
   });
 
-  it("runs npm installer through a structured runner and records resolved metadata", async () => {
-    const invocations: Array<{ command: string; args: string[] }> = [];
+  it("records the managed npm launcher and applies the current command arguments once", async () => {
+    const server = BUILTIN_CATALOG.servers.pyright;
+    const packageDir = join(getPackagesDir(), "pyright");
+    const entry = join(packageDir, "node_modules", "pyright", "langserver.cjs");
 
-    const result = await installServerBackend(BUILTIN_CATALOG.servers.pyright, "1.1.405", {
+    const result = await installServerBackend(server, "1.1.405", {
       now: new Date("2026-05-28T00:00:00.000Z"),
       runner: async (invocation) => {
-        invocations.push({ command: invocation.command, args: invocation.args });
-        await createNpmBin(invocation.args, "pyright-langserver");
+        expect(invocation.args).toContain("pyright@1.1.405");
+        await createPyrightBin(invocation.args);
         return { code: 0, stdout: "ok", stderr: "" };
       },
     });
 
-    expect(invocations).toEqual([
-      {
-        command: "npm",
-        args: [
-          "install",
-          "--prefix",
-          join(getPackagesDir(), "pyright"),
-          "--ignore-scripts",
-          "--no-audit",
-          "--fund=false",
-          "pyright@1.1.405",
-        ],
-      },
-    ]);
     expect(result.metadata).toEqual({
       installer: "npm",
       requestedVersion: "1.1.405",
       packages: { pyright: "1.1.405" },
-      resolvedCommand: [join(getBinDir(), "pyright-langserver"), "--stdio"],
-      packageDir: join(getPackagesDir(), "pyright"),
-      binDir: getBinDir(),
+      resolvedCommand:
+        process.platform === "win32"
+          ? [process.execPath, entry, "--stdio"]
+          : [join(getBinDir(), "pyright-langserver"), "--stdio"],
+      packageDir,
+      binDir: process.platform === "win32" ? dirname(entry) : getBinDir(),
       installedAt: "2026-05-28T00:00:00.000Z",
     });
     await expect(readFile(join(getLogsDir(), "pyright-install.log"), "utf8")).resolves.toContain("Installed pyright");
+
+    const resolved = await resolveServerConfig({
+      server: { ...server, command: [server.command[0]!, "--stdio", "--label", "$env:LABEL"] },
+      rootDir: tempHome,
+      install: result.metadata,
+      processEnv: { ...process.env, LABEL: "one & two" },
+    });
+    const args = ["--stdio", "--label", "one & two"];
+    if (process.platform === "win32") {
+      expect(resolved.command).toEqual([process.execPath, entry, ...args]);
+      const output = execFileSync(resolved.command[0]!, resolved.command.slice(1), { encoding: "utf8" });
+      expect(JSON.parse(output)).toEqual(args);
+    } else {
+      expect(resolved.command).toEqual([join(getBinDir(), "pyright-langserver"), ...args]);
+    }
   });
 
   it("fails npm installs when the expected binary was not created", async () => {
@@ -188,7 +198,7 @@ describe("installer backends", () => {
 
   it("uses an existing PATH language-server binary before managed installs", async () => {
     const binDir = join(tempHome, "system-bin");
-    const executable = join(binDir, `pyright-langserver${executableSuffix}`);
+    const executable = join(binDir, process.platform === "win32" ? "pyright-langserver.EXE" : "pyright-langserver");
     await createExecutable(executable);
 
     const result = await installServerBackend(BUILTIN_CATALOG.servers.pyright, undefined, {
@@ -215,7 +225,7 @@ describe("installer backends", () => {
       env: { PATH: binDir },
       runner: async (invocation) => {
         invocations.push(invocation.args);
-        await createNpmBin(invocation.args, "pyright-langserver");
+        await createPyrightBin(invocation.args);
         return { code: 0, stdout: "ok", stderr: "" };
       },
     });
@@ -546,7 +556,7 @@ describe("LspInstallManager", () => {
   });
 
   it("uninstalls lockfile entries, package directories, and managed shims", async () => {
-    const metadata = metadataFor("pyright", "npm");
+    const metadata = { ...metadataFor("pyright", "npm"), resolvedCommand: [join(getBinDir(), "pyright-langserver")] };
     await writeLockfile({ servers: { pyright: metadata } });
     await mkdir(join(getPackagesDir(), "pyright"), { recursive: true });
     await mkdir(getBinDir(), { recursive: true });
@@ -614,10 +624,18 @@ function clangdZipManager(missingBinaryVersion?: string): LspInstallManager {
   });
 }
 
-async function createNpmBin(args: string[], binName: string): Promise<void> {
+async function createPyrightBin(args: string[]): Promise<void> {
   const prefix = args[args.indexOf("--prefix") + 1];
   if (!prefix) throw new Error("test npm invocation did not include --prefix");
-  await createExecutable(join(prefix, "node_modules", ".bin", binName));
+  if (process.platform === "win32") {
+    const pkg = join(prefix, "node_modules", "pyright");
+    await mkdir(pkg, { recursive: true });
+    const manifest = { name: "pyright", bin: { pyright: "./index.js", "pyright-langserver": "./langserver.cjs" } };
+    await writeFile(join(pkg, "package.json"), JSON.stringify(manifest));
+    await writeFile(join(pkg, "langserver.cjs"), "console.log(JSON.stringify(process.argv.slice(2)));");
+  } else {
+    await createExecutable(join(prefix, "node_modules", ".bin", "pyright-langserver"));
+  }
 }
 
 async function createExecutable(path: string): Promise<void> {
